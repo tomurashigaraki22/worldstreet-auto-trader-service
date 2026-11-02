@@ -2,6 +2,7 @@ import { randomUUID, timingSafeEqual } from "node:crypto"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import type { CopyEngine } from "./engine.ts"
 import type { Store } from "./store.ts"
+import type { SignerRegistry } from "./signer-registry.ts"
 import type { LeaderEvent, MarketKind, Subscription } from "./types.ts"
 
 const KINDS: MarketKind[] = ["spot", "perp"]
@@ -43,7 +44,7 @@ async function readJson(req: IncomingMessage): Promise<any> {
   return chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {}
 }
 
-export function createHandler(store: Store, engine: CopyEngine, serviceToken: string) {
+export function createHandler(store: Store, engine: CopyEngine, registry: SignerRegistry, serviceToken: string) {
   return async (req: IncomingMessage, res: ServerResponse) => {
     const send = (code: number, body: unknown) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(body)) }
     try {
@@ -58,14 +59,37 @@ export function createHandler(store: Store, engine: CopyEngine, serviceToken: st
         if (typeof e === "string") return send(400, { error: e })
         return send(202, { orders: await engine.handleLeaderEvent(e) })
       }
+      if (route === "POST /internal/leaders") {
+        const b = await readJson(req)
+        if (typeof b.id !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(b.address ?? "")) return send(400, { error: "id and address required" })
+        await store.saveLeader({ id: b.id, venue: "hyperliquid", address: b.address.toLowerCase(), active: b.active !== false })
+        return send(200, await store.getLeader(b.id))
+      }
       if (!userId) return send(400, { error: "x-user-id required" })
 
       if (route === "POST /subscriptions") {
         const p = parseSubscription(await readJson(req))
         if (typeof p === "string") return send(400, { error: p })
+        const leader = await store.getLeader(p.leaderId)
+        if (!leader?.active) return send(400, { error: "unknown leader" })
+        const signer = await store.getSigner(p.signerRef)
+        if (!signer || signer.userId !== userId || signer.status !== "active") return send(400, { error: "signerRef is not an active signer of yours" })
+        if (!p.venues.includes(signer.venue) || p.venues.length > 1) return send(400, { error: "signer does not cover those venues" })
         const sub: Subscription = { ...p, id: randomUUID(), userId, status: "active", createdAt: Date.now() }
         await store.saveSubscription(sub)
         return send(201, sub)
+      }
+      if (route === "POST /signers") {
+        const b = await readJson(req)
+        try { return send(201, await registry.prepare(userId, b.masterAddress, b.agentName)) } catch (e) { return send(400, { error: (e as Error).message }) }
+      }
+      const sg = url.pathname.match(/^\/signers\/([\w-]+)\/(confirm|revoke)$/)
+      if (sg && req.method === "POST") {
+        try {
+          if (sg[2] === "revoke") { await registry.revoke(userId, sg[1]); return send(200, { ok: true }) }
+          const r = await registry.confirm(userId, sg[1])
+          return send(200, { signerRef: r.ref, status: r.status, agentAddress: r.agentAddress })
+        } catch (e) { return send(409, { error: (e as Error).message }) }
       }
       if (route === "GET /subscriptions") return send(200, await store.listSubscriptions(userId))
       if (route === "GET /orders") return send(200, await store.listOrders(userId))

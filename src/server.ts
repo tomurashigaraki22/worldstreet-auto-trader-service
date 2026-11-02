@@ -1,7 +1,10 @@
 import { createServer } from "node:http"
 import { createHandler } from "./api.ts"
 import { CopyEngine } from "./engine.ts"
+import { SignerRegistry } from "./signer-registry.ts"
 import { MemoryStore } from "./store.ts"
+import { MongoStore } from "./mongo-store.ts"
+import { HyperliquidFillIngestor } from "./ingest/hyperliquid-fills.ts"
 import { HyperliquidAdapter } from "./venues/hyperliquid.ts"
 import { HyperliquidAgentSigners } from "./venues/agent-signer.ts"
 
@@ -9,8 +12,15 @@ const token = process.env.SERVICE_TOKEN
 const master = process.env.SIGNER_MASTER_KEY_HEX
 if (!token || !master || master.length !== 64) throw new Error("SERVICE_TOKEN and 64-hex SIGNER_MASTER_KEY_HEX are required")
 
-// TODO(production): replace MemoryStore with Mongo and the ciphertext lookup with the signer table.
-const store = new MemoryStore()
-const signers = new HyperliquidAgentSigners(async () => undefined, Buffer.from(master, "hex"))
+const store = process.env.MONGO_URL ? await MongoStore.connect(process.env.MONGO_URL) : new MemoryStore()
+if (!process.env.MONGO_URL) console.warn("MONGO_URL unset: using in-memory store, data is lost on restart")
+const masterKey = Buffer.from(master, "hex")
+// Only an approved (active) signer may ever be loaded for trading.
+const signers = new HyperliquidAgentSigners(async (ref) => {
+  const r = await store.getSigner(ref)
+  return r?.status === "active" ? r.ciphertext : undefined
+}, masterKey)
 const engine = new CopyEngine(store, signers, [new HyperliquidAdapter()])
-createServer(createHandler(store, engine, token)).listen(Number(process.env.PORT ?? 4300))
+const ingestor = new HyperliquidFillIngestor(store, engine)
+ingestor.start(Number(process.env.POLL_INTERVAL_MS ?? 2000))
+createServer(createHandler(store, engine, new SignerRegistry(store, masterKey), token)).listen(Number(process.env.PORT ?? 4300))

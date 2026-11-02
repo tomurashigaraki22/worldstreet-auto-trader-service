@@ -1,4 +1,4 @@
-import type { CopyOrder, Position, Subscription } from "./types.ts"
+import type { CopyOrder, Leader, Position, SignerRecord, Subscription } from "./types.ts"
 
 export interface Store {
   saveSubscription(s: Subscription): Promise<void>
@@ -12,6 +12,12 @@ export interface Store {
   listOrders(userId: string): Promise<CopyOrder[]>
   /** Atomically claim an idempotency key; false if already claimed. */
   claim(key: string): Promise<boolean>
+  saveLeader(l: Leader): Promise<void>
+  getLeader(id: string): Promise<Leader | undefined>
+  activeLeaders(): Promise<Leader[]>
+  setLeaderCursor(id: string, cursor: number): Promise<void>
+  saveSigner(r: SignerRecord): Promise<void>
+  getSigner(ref: string): Promise<SignerRecord | undefined>
 }
 
 export class MemoryStore implements Store {
@@ -30,5 +36,13 @@ export class MemoryStore implements Store {
   async savePosition(id: string, p: Position) { this.positions.set(this.pk(id, p.venue, p.kind, p.symbol), p) }
   async saveOrder(o: CopyOrder) { this.orders.push(o) }
   async listOrders(userId: string) { return this.orders.filter((o) => o.userId === userId) }
+  private leaders = new Map<string, Leader>()
+  private signers = new Map<string, SignerRecord>()
+  async saveLeader(l: Leader) { this.leaders.set(l.id, { ...this.leaders.get(l.id), ...l }) }
+  async getLeader(id: string) { return this.leaders.get(id) }
+  async activeLeaders() { return [...this.leaders.values()].filter((l) => l.active) }
+  async setLeaderCursor(id: string, cursor: number) { const l = this.leaders.get(id); if (l) l.cursor = cursor }
+  async saveSigner(r: SignerRecord) { this.signers.set(r.ref, r) }
+  async getSigner(ref: string) { return this.signers.get(ref) }
   async claim(key: string) { if (this.claims.has(key)) return false; this.claims.add(key); return true }
 }

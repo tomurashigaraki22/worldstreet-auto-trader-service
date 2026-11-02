@@ -72,3 +72,26 @@ export interface CopyOrder {
   price: number
   ts: number
 }
+
+export interface Leader {
+  id: string
+  venue: string
+  /** On-chain address whose fills are mirrored. */
+  address: string
+  active: boolean
+  /** Fill time (ms) already ingested; only later fills are copied. Unset until first poll. */
+  cursor?: number
+}
+
+export interface SignerRecord {
+  ref: string
+  userId: string
+  venue: string
+  /** The user's own account the agent trades for. */
+  masterAddress: string
+  agentAddress: string
+  /** Encrypted agent key; never leaves the service. */
+  ciphertext: string
+  status: "pending" | "active" | "revoked"
+  createdAt: number
+}
