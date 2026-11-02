@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { isCloseTrade, planCopy } from "./sizing.ts"
 import type { SignerProvider } from "./signer.ts"
+import type { Authorizer } from "./delegation.ts"
 import type { Store } from "./store.ts"
 import type { VenueAdapter } from "./venues/types.ts"
 import type { CopyOrder, LeaderEvent, Subscription } from "./types.ts"
@@ -10,9 +11,11 @@ export class CopyEngine {
 
   private store: Store
   private signers: SignerProvider
+  private authorizer: Authorizer
   private now: () => number
 
-  constructor(store: Store, signers: SignerProvider, adapters: VenueAdapter[], now: () => number = Date.now) {
+  constructor(store: Store, signers: SignerProvider, adapters: VenueAdapter[], authorizer: Authorizer, now: () => number = Date.now) {
+    this.authorizer = authorizer
     this.store = store
     this.signers = signers
     this.now = now
@@ -45,12 +48,15 @@ export class CopyEngine {
     // Slippage bound is always on the worse side of the leader's price.
     const slip = sub.maxSlippageBps / 10_000
     const limitPrice = e.side === "buy" ? e.price * (1 + slip) : e.price * (1 - slip)
+    const auth = await this.authorizer.authorize(sub.signerRef, { venue: e.venue, kind: e.kind, symbol: e.symbol, notionalUsd: plan.size * e.price, reduceOnly: plan.isClose })
+    if (!auth.ok) return record({ status: "skipped", reason: `delegation: ${auth.reason}`, size: 0, price: e.price })
     try {
       const signer = await this.signers.get(sub.signerRef)
       const fill = await adapter.placeOrder(signer, { kind: e.kind, symbol: e.symbol, side: e.side, size: plan.size, limitPrice, reduceOnly: isCloseTrade(e) })
       await this.applyFill(sub, e, fill.filledSize, fill.avgPrice, plan.isClose)
       return record({ status: "filled", size: fill.filledSize, price: fill.avgPrice })
     } catch (err) {
+      await auth.release().catch(() => {})
       return record({ status: "failed", reason: err instanceof Error ? err.message : String(err), size: plan.size, price: e.price })
     }
   }

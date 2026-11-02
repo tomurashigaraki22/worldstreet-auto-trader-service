@@ -7,6 +7,7 @@ import { parseSubscription } from "../src/api.ts"
 import type { VenueAdapter, VenueOrder } from "../src/venues/types.ts"
 import type { LeaderEvent, Subscription } from "../src/types.ts"
 
+const allowAll = { authorize: async () => ({ ok: true as const, release: async () => {} }) }
 const signer = tradeOnly({ address: "0xabc", signAction: async () => "sig" })
 const signers = { get: async () => signer }
 const placed: VenueOrder[] = []
@@ -19,7 +20,7 @@ async function setup(s = sub()) {
   placed.length = 0
   const store = new MemoryStore()
   await store.saveSubscription(s)
-  return { store, engine: new CopyEngine(store, signers, [venue]) }
+  return { store, engine: new CopyEngine(store, signers, [venue], allowAll) }
 }
 
 describe("copy engine", () => {
@@ -75,7 +76,7 @@ describe("copy engine", () => {
     const store = new MemoryStore()
     await store.saveSubscription(sub({ id: "bad", signerRef: "bad" }))
     await store.saveSubscription(sub({ id: "good" }))
-    const engine = new CopyEngine(store, { get: async (r) => { if (r === "bad") throw new Error("no key"); return signer } }, [venue])
+    const engine = new CopyEngine(store, { get: async (r) => { if (r === "bad") throw new Error("no key"); return signer } }, [venue], allowAll)
     const out = await engine.handleLeaderEvent(ev())
     expect(out.map((o) => o.status).sort()).toEqual(["failed", "filled"])
   })

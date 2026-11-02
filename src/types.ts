@@ -83,15 +83,31 @@ export interface Leader {
   cursor?: number
 }
 
+/** What the user's signature authorises. Everything here is part of the signed message. */
+export interface GrantTerms {
+  kinds: MarketKind[]
+  /** Empty means every market of the allowed kinds. */
+  symbols: string[]
+  maxOrderUsd: number
+  maxLeverage: number
+  maxDailyNotionalUsd: number
+  /** Unix seconds. */
+  expiresAt: number
+}
+
+/** A delegation: one trade-only delegate key plus the user-signed terms it runs under. */
 export interface SignerRecord {
+  /** Also the delegationId inside the signed message. */
   ref: string
   userId: string
   venue: string
-  /** The user's own account the agent trades for. */
+  /** The user's own account that signed the grant (the delegator). */
   masterAddress: string
   agentAddress: string
-  /** Encrypted agent key; never leaves the service. */
+  /** Encrypted delegate key; never leaves the service. */
   ciphertext: string
   status: "pending" | "active" | "revoked"
+  grant: GrantTerms
+  signature?: string
   createdAt: number
 }

@@ -38,7 +38,7 @@ describe("ingestor end to end", () => {
   function build(fills: HlFill[], cursor?: number) {
     const placed: VenueOrder[] = []
     const store = new MemoryStore()
-    const engine = new CopyEngine(store, { get: async () => tradeOnly({ address: "0x", signAction: async () => "s" }) }, [{ id: "hyperliquid", placeOrder: async (_s, o) => { placed.push(o); return { filledSize: o.size, avgPrice: o.limitPrice } } }])
+    const engine = new CopyEngine(store, { get: async () => tradeOnly({ address: "0x", signAction: async () => "s" }) }, [{ id: "hyperliquid", placeOrder: async (_s, o) => { placed.push(o); return { filledSize: o.size, avgPrice: o.limitPrice } } }], { authorize: async () => ({ ok: true as const, release: async () => {} }) })
     const fetchMock = (async (_u: string, init: any) => {
       const b = JSON.parse(init.body)
       if (b.type === "userFillsByTime") return Response.json(fills.filter((f) => f.time >= b.startTime))

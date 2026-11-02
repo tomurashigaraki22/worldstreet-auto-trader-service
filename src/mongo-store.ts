@@ -12,6 +12,7 @@ export class MongoStore implements Store {
   private claims: Collection<{ _id: string; at: number }>
   private leaders: Collection<any>
   private signers: Collection<any>
+  private usage: Collection<any>
 
   private constructor(db: Db) {
     this.db = db
@@ -21,6 +22,7 @@ export class MongoStore implements Store {
     this.claims = db.collection("claims")
     this.leaders = db.collection("leaders")
     this.signers = db.collection("signers")
+    this.usage = db.collection("delegation_usage")
   }
 
   static async connect(url: string, dbName = "copy_trading") {
@@ -69,6 +71,12 @@ export class MongoStore implements Store {
 
   async saveSigner(r: SignerRecord) { await this.signers.replaceOne({ _id: r.ref }, { ...r, _id: r.ref }, { upsert: true }) }
   async getSigner(ref: string) { return strip(await this.signers.findOne({ _id: ref })) }
+
+  async listSigners(userId: string) { return (await this.signers.find({ userId }).toArray()).map((d) => strip(d)!) }
+  async addDailyNotional(ref: string, day: string, usd: number) {
+    const d = await this.usage.findOneAndUpdate({ _id: `${ref}|${day}` }, { $inc: { usd } }, { upsert: true, returnDocument: "after" })
+    return d!.usd as number
+  }
 
   async close() { await this.db.client.close() }
 }

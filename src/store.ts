@@ -18,6 +18,9 @@ export interface Store {
   setLeaderCursor(id: string, cursor: number): Promise<void>
   saveSigner(r: SignerRecord): Promise<void>
   getSigner(ref: string): Promise<SignerRecord | undefined>
+  listSigners(userId: string): Promise<SignerRecord[]>
+  /** Atomically add to a delegation's notional for a UTC day; returns the new total. */
+  addDailyNotional(ref: string, day: string, usd: number): Promise<number>
 }
 
 export class MemoryStore implements Store {
@@ -44,5 +47,8 @@ export class MemoryStore implements Store {
   async setLeaderCursor(id: string, cursor: number) { const l = this.leaders.get(id); if (l) l.cursor = cursor }
   async saveSigner(r: SignerRecord) { this.signers.set(r.ref, r) }
   async getSigner(ref: string) { return this.signers.get(ref) }
+  private usage = new Map<string, number>()
+  async listSigners(userId: string) { return [...this.signers.values()].filter((r) => r.userId === userId) }
+  async addDailyNotional(ref: string, day: string, usd: number) { const k = `${ref}|${day}`; const n = (this.usage.get(k) ?? 0) + usd; this.usage.set(k, n); return n }
   async claim(key: string) { if (this.claims.has(key)) return false; this.claims.add(key); return true }
 }
