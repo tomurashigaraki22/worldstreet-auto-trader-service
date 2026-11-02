@@ -62,7 +62,7 @@ export function createHandler(store: Store, engine: CopyEngine, delegations: Del
       if (route === "POST /internal/leaders") {
         const b = await readJson(req)
         if (typeof b.id !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(b.address ?? "")) return send(400, { error: "id and address required" })
-        await store.saveLeader({ id: b.id, venue: "hyperliquid", address: b.address.toLowerCase(), active: b.active !== false })
+        await store.saveLeader({ id: b.id, venue: "hyperliquid", address: b.address.toLowerCase(), displayName: typeof b.displayName === "string" ? b.displayName.slice(0, 40) : undefined, active: b.active !== false })
         return send(200, await store.getLeader(b.id))
       }
       if (!userId) return send(400, { error: "x-user-id required" })
@@ -102,6 +102,7 @@ export function createHandler(store: Store, engine: CopyEngine, delegations: Del
           return send(200, { delegationId: r.ref, status: r.status, delegateAddress: r.agentAddress, grant: r.grant })
         } catch (e) { return send(409, { error: (e as Error).message }) }
       }
+      if (route === "GET /leaders") return send(200, (await store.activeLeaders()).map((l) => ({ id: l.id, displayName: l.displayName ?? l.id, venue: l.venue })))
       if (route === "GET /subscriptions") return send(200, await store.listSubscriptions(userId))
       if (route === "GET /orders") return send(200, await store.listOrders(userId))
 

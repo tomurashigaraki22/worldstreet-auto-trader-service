@@ -78,6 +78,7 @@ export interface Leader {
   venue: string
   /** On-chain address whose fills are mirrored. */
   address: string
+  displayName?: string
   active: boolean
   /** Fill time (ms) already ingested; only later fills are copied. Unset until first poll. */
   cursor?: number

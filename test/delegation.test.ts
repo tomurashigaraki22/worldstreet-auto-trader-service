@@ -159,3 +159,15 @@ describe("api", () => {
     expect(await call({ symbols: undefined })).toBe(400) // grant is symbol-restricted
   })
 })
+
+describe("leaders listing", () => {
+  it("shows names, never addresses", async () => {
+    const { svc, store } = setup()
+    await store.saveLeader({ id: "L", venue: "hyperliquid", address: "0x" + "1".repeat(40), displayName: "Ada", active: true })
+    await store.saveLeader({ id: "off", venue: "hyperliquid", address: "0x" + "2".repeat(40), active: false })
+    const handler = createHandler(store, new CopyEngine(store, { get: async () => { throw new Error() } }, [], svc), svc, "tok")
+    let body = ""
+    await handler({ method: "GET", url: "/leaders", headers: { authorization: "Bearer tok", "x-user-id": "u1" }, async *[Symbol.asyncIterator]() {} } as any, { writeHead: () => {}, end: (b: string) => { body = b } } as any)
+    expect(JSON.parse(body)).toEqual([{ id: "L", displayName: "Ada", venue: "hyperliquid" }])
+  })
+})
