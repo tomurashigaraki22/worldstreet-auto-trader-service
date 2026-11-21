@@ -1,7 +1,7 @@
 import { privateKeyToAccount } from "viem/accounts"
 import { signL1Action } from "@nktkas/hyperliquid/signing"
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto"
-import { tradeOnly, type SignerProvider, type TradeSigner } from "../signer.ts"
+import { closeOnly, tradeOnly, type SignerProvider, type TradeSigner } from "../signer.ts"
 
 /** AES-256-GCM envelope for agent keys at rest. Swap for KMS in production. */
 export function encryptKey(secretHex: string, masterKey: Buffer): string {
@@ -20,21 +20,22 @@ export function decryptKey(blob: string, masterKey: Buffer): string {
 
 /** Hyperliquid agent wallets: keys the user approved to trade, never to withdraw. */
 export class HyperliquidAgentSigners implements SignerProvider {
-  private lookupCiphertext: (ref: string) => Promise<string | undefined>
+  private lookupCiphertext: (ref: string, opts: { closeOnly?: boolean }) => Promise<string | undefined>
   private masterKey: Buffer
 
-  constructor(lookupCiphertext: (ref: string) => Promise<string | undefined>, masterKey: Buffer) {
+  constructor(lookupCiphertext: (ref: string, opts: { closeOnly?: boolean }) => Promise<string | undefined>, masterKey: Buffer) {
     this.lookupCiphertext = lookupCiphertext
     this.masterKey = masterKey
   }
 
-  async get(signerRef: string): Promise<TradeSigner> {
-    const blob = await this.lookupCiphertext(signerRef)
+  async get(signerRef: string, opts: { closeOnly?: boolean } = {}): Promise<TradeSigner> {
+    const blob = await this.lookupCiphertext(signerRef, opts)
     if (!blob) throw new Error(`No signer for ${signerRef}`)
     const wallet = privateKeyToAccount(decryptKey(blob, this.masterKey) as `0x${string}`)
-    return tradeOnly({
+    const signer = tradeOnly({
       address: wallet.address,
       signAction: (action, nonce) => signL1Action({ wallet, action: action as any, nonce, isTestnet: false }),
     })
+    return opts.closeOnly ? closeOnly(signer) : signer
   }
 }

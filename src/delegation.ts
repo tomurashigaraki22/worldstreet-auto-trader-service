@@ -4,6 +4,7 @@ import { verifyTypedData } from "viem"
 import { encryptKey } from "./venues/agent-signer.ts"
 import type { Store } from "./store.ts"
 import type { GrantTerms, MarketKind, SignerRecord } from "./types.ts"
+import { grantSymbol } from "./markets.ts"
 
 /**
  * Trade delegation.
@@ -28,6 +29,8 @@ export const TYPES = {
     { name: "maxOrderUsd", type: "uint256" },
     { name: "maxLeverage", type: "uint256" },
     { name: "maxDailyNotionalUsd", type: "uint256" },
+    { name: "maxTotalUsd", type: "uint256" },
+    { name: "windDownHours", type: "uint256" },
     { name: "expiresAt", type: "uint256" },
   ],
   Revocation: [
@@ -40,6 +43,7 @@ export const TYPES = {
 /** The only scope that exists. Moving funds is not representable. */
 export const SCOPE = "trade-only"
 export const MAX_GRANT_DAYS = 90
+export const MAX_WIND_DOWN_HOURS = 72
 
 /** Proof that the venue itself treats the delegate as unable to move funds. */
 export interface VenueAttachment {
@@ -48,6 +52,8 @@ export interface VenueAttachment {
 }
 
 export type Intent = { venue: string; kind: MarketKind; symbol: string; notionalUsd: number; reduceOnly: boolean }
+/** Live: may open and close. Wind-down: revoked or expired, may only close until the window ends. */
+export type GrantPhase = "live" | "windDown" | "closed"
 export type Authorization = { ok: true; release: () => Promise<void> } | { ok: false; reason: string }
 export interface Authorizer { authorize(ref: string, intent: Intent): Promise<Authorization> }
 
@@ -59,7 +65,18 @@ export function grantMessage(rec: SignerRecord) {
   return {
     delegator: rec.masterAddress, delegate: rec.agentAddress, delegationId: rec.ref, venue: rec.venue, scope: SCOPE,
     kinds: [...g.kinds].sort().join(","), symbols: g.symbols.length ? [...g.symbols].sort().join(",") : "*",
-    maxOrderUsd: String(g.maxOrderUsd), maxLeverage: String(g.maxLeverage), maxDailyNotionalUsd: String(g.maxDailyNotionalUsd), expiresAt: String(g.expiresAt),
+    maxOrderUsd: String(g.maxOrderUsd), maxLeverage: String(g.maxLeverage), maxDailyNotionalUsd: String(g.maxDailyNotionalUsd),
+    maxTotalUsd: String(g.maxTotalUsd), windDownHours: String(g.windDownHours), expiresAt: String(g.expiresAt),
+  }
+}
+
+/** The message with uint256 fields as bigint, the form signature checks need. */
+function signableGrant(rec: SignerRecord) {
+  const g = rec.grant
+  return {
+    ...grantMessage(rec), delegator: rec.masterAddress as `0x${string}`, delegate: rec.agentAddress as `0x${string}`,
+    maxOrderUsd: BigInt(g.maxOrderUsd), maxLeverage: BigInt(g.maxLeverage), maxDailyNotionalUsd: BigInt(g.maxDailyNotionalUsd),
+    maxTotalUsd: BigInt(g.maxTotalUsd), windDownHours: BigInt(g.windDownHours), expiresAt: BigInt(g.expiresAt),
   }
 }
 
@@ -87,7 +104,8 @@ export class DelegationService implements Authorizer {
     if (!this.attachments.has(venue)) throw new Error(`venue ${venue} not supported`)
     if (!Number.isInteger(terms.expiresInDays) || terms.expiresInDays < 1 || terms.expiresInDays > MAX_GRANT_DAYS) throw new Error(`expiresInDays must be 1-${MAX_GRANT_DAYS}`)
     const whole = (n: number) => Number.isInteger(n) && n >= 1
-    if (!whole(terms.maxOrderUsd) || !whole(terms.maxDailyNotionalUsd) || !whole(terms.maxLeverage) || terms.maxLeverage > 50) throw new Error("limits must be whole numbers (leverage 1-50)")
+    if (!whole(terms.maxOrderUsd) || !whole(terms.maxDailyNotionalUsd) || !whole(terms.maxTotalUsd) || !whole(terms.maxLeverage) || terms.maxLeverage > 50) throw new Error("limits must be whole numbers (leverage 1-50)")
+    if (!Number.isInteger(terms.windDownHours) || terms.windDownHours < 0 || terms.windDownHours > MAX_WIND_DOWN_HOURS) throw new Error(`windDownHours must be 0-${MAX_WIND_DOWN_HOURS}`)
     if (!terms.kinds.length || !terms.kinds.every((k) => k === "spot" || k === "perp")) throw new Error("kinds must be spot and/or perp")
     if (terms.symbols.some((s) => !/^[\w.@/-]+$/.test(s))) throw new Error("invalid symbol")
 
@@ -95,7 +113,7 @@ export class DelegationService implements Authorizer {
     const rec: SignerRecord = {
       ref: randomUUID(), userId, venue, masterAddress: masterAddress.toLowerCase(), agentAddress: privateKeyToAccount(key).address,
       ciphertext: encryptKey(key, this.masterKey), status: "pending", createdAt: this.now(),
-      grant: { kinds: [...new Set(terms.kinds)], symbols: [...new Set(terms.symbols)], maxOrderUsd: terms.maxOrderUsd, maxLeverage: terms.maxLeverage, maxDailyNotionalUsd: terms.maxDailyNotionalUsd, expiresAt: Math.floor(this.now() / 1000) + terms.expiresInDays * 86400 },
+      grant: { kinds: [...new Set(terms.kinds)], symbols: [...new Set(terms.symbols)], maxOrderUsd: terms.maxOrderUsd, maxLeverage: terms.maxLeverage, maxDailyNotionalUsd: terms.maxDailyNotionalUsd, maxTotalUsd: terms.maxTotalUsd, windDownHours: terms.windDownHours, expiresAt: Math.floor(this.now() / 1000) + terms.expiresInDays * 86400 },
     }
     await this.store.saveSigner(rec)
     return { delegationId: rec.ref, delegateAddress: rec.agentAddress, typedData: grantTypedData(rec) }
@@ -114,7 +132,7 @@ export class DelegationService implements Authorizer {
     if (rec.grant.expiresAt * 1000 <= this.now()) throw new Error("grant expired")
     const valid = await verifyTypedData({
       address: rec.masterAddress as `0x${string}`, signature, domain: DOMAIN, types: { Delegation: TYPES.Delegation }, primaryType: "Delegation",
-      message: { ...grantMessage(rec), delegator: rec.masterAddress as `0x${string}`, delegate: rec.agentAddress as `0x${string}`, maxOrderUsd: BigInt(rec.grant.maxOrderUsd), maxLeverage: BigInt(rec.grant.maxLeverage), maxDailyNotionalUsd: BigInt(rec.grant.maxDailyNotionalUsd), expiresAt: BigInt(rec.grant.expiresAt) },
+      message: signableGrant(rec),
     }).catch(() => false)
     if (!valid) throw new Error("signature does not match the grant")
     if (!(await this.attachments.get(rec.venue)!.verify(rec.masterAddress, rec.agentAddress))) throw new Error(`approve the delegate on ${rec.venue} first`)
@@ -131,33 +149,63 @@ export class DelegationService implements Authorizer {
       message: { delegator: rec.masterAddress as `0x${string}`, delegationId: ref, action: "revoke" },
     }).catch(() => false)
     if (!valid) throw new Error("signature does not match the revocation")
-    await this.store.saveSigner({ ...rec, status: "revoked" })
+    if (rec.status !== "revoked") await this.store.saveSigner({ ...rec, status: "revoked", revokedAt: this.now() })
   }
 
-  /** The encrypted key, but only while the grant is live. The one door to key material. */
-  async ciphertextFor(ref: string): Promise<string | undefined> {
+  /** Where a delegation stands right now. Pending delegations never had a key in use, so they have no wind-down. */
+  phase(rec: SignerRecord): GrantPhase {
+    const now = this.now()
+    const expiredAt = rec.grant.expiresAt * 1000
+    if (rec.status === "active" && expiredAt > now) return "live"
+    if (rec.status === "pending" || (rec.status === "revoked" && rec.revokedAt === undefined)) return "closed"
+    const endedAt = rec.status === "revoked" ? Math.min(rec.revokedAt!, expiredAt) : expiredAt
+    return now < endedAt + rec.grant.windDownHours * 3600_000 ? "windDown" : "closed"
+  }
+
+  /**
+   * The encrypted key, but only while the grant is live. The one door to key
+   * material. `closeOnly` callers (who wrap the key in a close-only signer) may
+   * also have it during the wind-down window.
+   */
+  async ciphertextFor(ref: string, opts: { closeOnly?: boolean } = {}): Promise<string | undefined> {
     const rec = await this.store.getSigner(ref)
-    return rec && rec.status === "active" && rec.grant.expiresAt * 1000 > this.now() ? rec.ciphertext : undefined
+    if (!rec) return undefined
+    const phase = this.phase(rec)
+    return phase === "live" || (phase === "windDown" && opts.closeOnly) ? rec.ciphertext : undefined
   }
 
-  /** Called before every order. Closes may shrink risk past the money caps, but never leave the signed scope. */
+  /**
+   * Called before every order. Closes may shrink risk past the money caps, but
+   * never leave the signed scope. After revoke or expiry only closes pass, and
+   * only inside the signed wind-down window.
+   */
   async authorize(ref: string, i: Intent): Promise<Authorization> {
     const rec = await this.store.getSigner(ref)
     if (!rec) return { ok: false, reason: "no delegation" }
-    if (rec.status !== "active") return { ok: false, reason: `delegation ${rec.status}` }
-    if (rec.grant.expiresAt * 1000 <= this.now()) return { ok: false, reason: "grant expired" }
+    const phase = this.phase(rec)
+    const ended = rec.status === "active" ? "grant expired" : `delegation ${rec.status}`
+    if (phase === "closed" || (phase === "windDown" && !i.reduceOnly)) return { ok: false, reason: ended }
     const g = rec.grant
     if (rec.venue !== i.venue) return { ok: false, reason: "venue outside grant" }
     if (!g.kinds.includes(i.kind)) return { ok: false, reason: `${i.kind} outside grant` }
-    if (g.symbols.length && !g.symbols.includes(i.symbol)) return { ok: false, reason: `${i.symbol} outside grant` }
-    if (i.reduceOnly) return { ok: true, release: async () => {} }
+    if (g.symbols.length && !g.symbols.includes(grantSymbol(i.kind, i.symbol))) return { ok: false, reason: `${i.symbol} outside grant` }
+    if (i.reduceOnly) {
+      await this.store.addOpenNotional(ref, -i.notionalUsd)
+      return { ok: true, release: async () => { await this.store.addOpenNotional(ref, i.notionalUsd) } }
+    }
     if (i.notionalUsd > g.maxOrderUsd) return { ok: false, reason: "order exceeds grant max order" }
+    const open = await this.store.addOpenNotional(ref, i.notionalUsd)
+    if (open > g.maxTotalUsd) {
+      await this.store.addOpenNotional(ref, -i.notionalUsd)
+      return { ok: false, reason: "grant total limit reached" }
+    }
     const day = dayKey(this.now())
     const total = await this.store.addDailyNotional(ref, day, i.notionalUsd)
     if (total > g.maxDailyNotionalUsd) {
       await this.store.addDailyNotional(ref, day, -i.notionalUsd)
+      await this.store.addOpenNotional(ref, -i.notionalUsd)
       return { ok: false, reason: "grant daily limit reached" }
     }
-    return { ok: true, release: async () => { await this.store.addDailyNotional(ref, day, -i.notionalUsd) } }
+    return { ok: true, release: async () => { await this.store.addDailyNotional(ref, day, -i.notionalUsd); await this.store.addOpenNotional(ref, -i.notionalUsd) } }
   }
 }

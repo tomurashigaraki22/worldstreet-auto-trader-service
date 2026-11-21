@@ -10,7 +10,7 @@ import type { LeaderEvent } from "../src/types.ts"
 const masterKey = Buffer.alloc(32, 9)
 const user = privateKeyToAccount(generatePrivateKey())
 const stranger = privateKeyToAccount(generatePrivateKey())
-const terms = { kinds: ["perp" as const], symbols: ["BTC", "ETH"], maxOrderUsd: 500, maxLeverage: 3, maxDailyNotionalUsd: 800, expiresInDays: 30 }
+const terms = { kinds: ["perp" as const], symbols: ["BTC", "ETH"], maxOrderUsd: 500, maxLeverage: 3, maxDailyNotionalUsd: 800, maxTotalUsd: 5000, windDownHours: 24, expiresInDays: 30 }
 
 function setup() {
   const clock = { t: 1_800_000_000_000 }
@@ -23,7 +23,7 @@ function setup() {
 
 /** Sign exactly what the API returned, the way a client would: JSON strings -> bigint. */
 async function signGrant(account: typeof user, td: any) {
-  const m = { ...td.message, maxOrderUsd: BigInt(td.message.maxOrderUsd), maxLeverage: BigInt(td.message.maxLeverage), maxDailyNotionalUsd: BigInt(td.message.maxDailyNotionalUsd), expiresAt: BigInt(td.message.expiresAt) }
+  const m = { ...td.message, maxOrderUsd: BigInt(td.message.maxOrderUsd), maxLeverage: BigInt(td.message.maxLeverage), maxDailyNotionalUsd: BigInt(td.message.maxDailyNotionalUsd), maxTotalUsd: BigInt(td.message.maxTotalUsd), windDownHours: BigInt(td.message.windDownHours), expiresAt: BigInt(td.message.expiresAt) }
   return account.signTypedData({ domain: td.domain, types: td.types, primaryType: "Delegation", message: m })
 }
 async function live(t = setup()) {
@@ -128,7 +128,7 @@ describe("engine under a real grant", () => {
   it("copies inside the grant, and skips what the grant does not cover", async () => {
     const { svc, store, p } = await live()
     const placed: any[] = []
-    const signers = new HyperliquidAgentSigners((r) => svc.ciphertextFor(r), masterKey)
+    const signers = new HyperliquidAgentSigners((r, o) => svc.ciphertextFor(r, o), masterKey)
     const engine = new CopyEngine(store, signers, [{ id: "hyperliquid", placeOrder: async (s, o) => { placed.push(o); return { filledSize: o.size, avgPrice: o.limitPrice } } }], svc)
     await store.saveSubscription({ id: "s", userId: "u1", leaderId: "L", status: "active", allocationUsd: 1000, sizing: { type: "fixed", usdPerTrade: 300 }, venues: ["hyperliquid"], kinds: ["perp", "spot"], maxLeverage: 3, maxOrderUsd: 500, maxSlippageBps: 100, signerRef: p.delegationId, createdAt: 0 })
     expect((await engine.handleLeaderEvent(ev("a")))[0].status).toBe("filled")

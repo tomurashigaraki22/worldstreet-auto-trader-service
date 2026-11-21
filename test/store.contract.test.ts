@@ -33,7 +33,7 @@ function contract(name: string, make: () => Promise<Store>) {
       await s.saveLeader({ id: "L", venue: "hyperliquid", address: "0x2", active: true })
       expect(await s.getLeader("L")).toMatchObject({ address: "0x2", cursor: 42 })
       expect(await s.activeLeaders()).toHaveLength(1)
-      await s.saveSigner({ ref: "r", userId: "u", venue: "hyperliquid", masterAddress: "0x", agentAddress: "0x", ciphertext: "c", status: "pending", grant: { kinds: ["perp"], symbols: [], maxOrderUsd: 1, maxLeverage: 1, maxDailyNotionalUsd: 1, expiresAt: 1 }, createdAt: 1 })
+      await s.saveSigner({ ref: "r", userId: "u", venue: "hyperliquid", masterAddress: "0x", agentAddress: "0x", ciphertext: "c", status: "pending", grant: { kinds: ["perp"], symbols: [], maxOrderUsd: 1, maxLeverage: 1, maxDailyNotionalUsd: 1, maxTotalUsd: 1, windDownHours: 0, expiresAt: 1 }, createdAt: 1 })
       expect((await s.getSigner("r"))?.status).toBe("pending")
     })
     it("accumulates daily notional atomically and lists signers by user", async () => {
@@ -42,7 +42,7 @@ function contract(name: string, make: () => Promise<Store>) {
       expect(await s.addDailyNotional("r", "d", 0)).toBe(12)
       expect(Math.max(...t)).toBeGreaterThanOrEqual(12 - 5)
       expect(await s.addDailyNotional("r", "other-day", 1)).toBe(1)
-      await s.saveSigner({ ref: "r", userId: "u", venue: "hyperliquid", masterAddress: "0x", agentAddress: "0x", ciphertext: "c", status: "pending", grant: { kinds: ["perp"], symbols: [], maxOrderUsd: 1, maxLeverage: 1, maxDailyNotionalUsd: 1, expiresAt: 1 }, createdAt: 1 })
+      await s.saveSigner({ ref: "r", userId: "u", venue: "hyperliquid", masterAddress: "0x", agentAddress: "0x", ciphertext: "c", status: "pending", grant: { kinds: ["perp"], symbols: [], maxOrderUsd: 1, maxLeverage: 1, maxDailyNotionalUsd: 1, maxTotalUsd: 1, windDownHours: 0, expiresAt: 1 }, createdAt: 1 })
       expect(await s.listSigners("u")).toHaveLength(1)
       expect(await s.listSigners("x")).toHaveLength(0)
     })

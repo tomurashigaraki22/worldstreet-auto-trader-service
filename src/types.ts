@@ -92,6 +92,10 @@ export interface GrantTerms {
   maxOrderUsd: number
   maxLeverage: number
   maxDailyNotionalUsd: number
+  /** Most the delegate may hold open at once, all legs counted. */
+  maxTotalUsd: number
+  /** After revoke or expiry, hours the delegate may still close (never open) positions. */
+  windDownHours: number
   /** Unix seconds. */
   expiresAt: number
 }
@@ -110,5 +114,66 @@ export interface SignerRecord {
   status: "pending" | "active" | "revoked"
   grant: GrantTerms
   signature?: string
+  /** Ms; starts the wind-down window. */
+  revokedAt?: number
   createdAt: number
+}
+
+/** Funding-carry settings a user picks; every one is bounded by the signed grant. */
+export interface CarryConfig {
+  /** Enter only when funding has averaged at least this APR (0.1 = 10%) over the lookback. */
+  minEntryApr: number
+  /** Leave a pair when funding averages below this APR over the last few hours. */
+  exitApr: number
+  /** Skip entries when perp and spot prices are further apart than this. */
+  maxBasisBps: number
+  /** Most per pair, counting one leg (the pair holds twice this). */
+  maxPairUsd: number
+  maxSlippageBps: number
+}
+
+/** One hedged position: long the spot token, short the same size of perp. */
+export interface CarryPair {
+  coin: string
+  spotToken: string
+  spotSize: number
+  /** Size of the perp short, as a positive number. */
+  perpSize: number
+  spotEntryUsd: number
+  perpEntryUsd: number
+  openedAt: number
+}
+
+export interface CarryBot {
+  id: string
+  userId: string
+  signerRef: string
+  /** Running opens and closes; stopping only closes; stopped does nothing. */
+  status: "running" | "stopping" | "stopped"
+  /** Money the bot may put to work, both legs counted. */
+  allocationUsd: number
+  /** Perp coins the bot may trade. */
+  coins: string[]
+  config: CarryConfig
+  pairs: CarryPair[]
+  /** Why the bot is stopping or stopped, in plain words. */
+  stopReason?: string
+  lastRunAt?: number
+  lastNote?: string
+  createdAt: number
+}
+
+export interface CarryOrder {
+  id: string
+  botId: string
+  userId: string
+  coin: string
+  action: "open" | "close" | "rebalance"
+  kind: MarketKind
+  side: Side
+  status: "filled" | "skipped" | "failed"
+  reason?: string
+  size: number
+  price: number
+  ts: number
 }

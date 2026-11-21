@@ -3,7 +3,9 @@ import type { IncomingMessage, ServerResponse } from "node:http"
 import type { CopyEngine } from "./engine.ts"
 import type { Store } from "./store.ts"
 import type { DelegationService } from "./delegation.ts"
-import type { LeaderEvent, MarketKind, Subscription } from "./types.ts"
+import type { CarryBot, CarryConfig, LeaderEvent, MarketKind, SignerRecord, Subscription } from "./types.ts"
+import { DEFAULT_CONFIG, MIN_LEG_USD, type CarryEngine, type MarketScore } from "./carry.ts"
+import { SPOT_FOR_PERP } from "./markets.ts"
 
 const KINDS: MarketKind[] = ["spot", "perp"]
 const num = (v: unknown, min: number, max = Infinity) => typeof v === "number" && Number.isFinite(v) && v >= min && v <= max
@@ -32,6 +34,31 @@ export function parseLeaderEvent(b: any): string | LeaderEvent {
   return ok ? { ...b, ts: b.ts ?? Date.now() } : "invalid leader event"
 }
 
+/**
+ * Validate a carry bot against the signed grant it will run under. Returns an
+ * error string or the clean fields. Every limit here can only be tighter than
+ * what the user signed.
+ */
+export function parseCarryBot(b: any, signer: SignerRecord | undefined, userId: string): string | Pick<CarryBot, "signerRef" | "allocationUsd" | "coins" | "config"> {
+  if (!signer || signer.userId !== userId || signer.status !== "active") return "signerRef is not an active delegation of yours"
+  const g = signer.grant
+  if (!g.kinds.includes("spot") || !g.kinds.includes("perp")) return "the delegation must cover both spot and perp"
+  if (!num(b?.allocationUsd, MIN_LEG_USD * 4)) return `allocationUsd must be at least ${MIN_LEG_USD * 4}`
+  if (b.allocationUsd > g.maxTotalUsd) return "allocationUsd exceeds the signed total limit"
+  const supported = Object.keys(SPOT_FOR_PERP).filter((c) => !g.symbols.length || g.symbols.includes(c))
+  const coins: string[] = Array.isArray(b.coins) && b.coins.length ? [...new Set<string>(b.coins)] : supported
+  if (!coins.length) return "the delegation covers no carry markets"
+  if (!coins.every((c) => supported.includes(c))) return `coins must be among ${supported.join(", ")}`
+  const c = { ...DEFAULT_CONFIG, maxPairUsd: Math.min(g.maxOrderUsd, Math.floor(b.allocationUsd / 2)), ...(b.config ?? {}) } as CarryConfig
+  if (!num(c.minEntryApr, 0.03, 1)) return "minEntryApr must be 0.03-1"
+  if (!num(c.exitApr, -0.5, c.minEntryApr)) return "exitApr must be between -0.5 and minEntryApr"
+  if (!num(c.maxBasisBps, 5, 100)) return "maxBasisBps must be 5-100"
+  if (!num(c.maxSlippageBps, 5, 100)) return "maxSlippageBps must be 5-100"
+  if (!num(c.maxPairUsd, MIN_LEG_USD, g.maxOrderUsd)) return "maxPairUsd must fit the signed max order"
+  const config: CarryConfig = { minEntryApr: c.minEntryApr, exitApr: c.exitApr, maxBasisBps: c.maxBasisBps, maxSlippageBps: c.maxSlippageBps, maxPairUsd: c.maxPairUsd }
+  return { signerRef: signer.ref, allocationUsd: b.allocationUsd, coins, config }
+}
+
 function safeEqual(a: string, b: string) {
   const x = Buffer.from(a), y = Buffer.from(b)
   return x.length === y.length && timingSafeEqual(x, y)
@@ -44,7 +71,8 @@ async function readJson(req: IncomingMessage): Promise<any> {
   return chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {}
 }
 
-export function createHandler(store: Store, engine: CopyEngine, delegations: DelegationService, serviceToken: string) {
+export function createHandler(store: Store, engine: CopyEngine, delegations: DelegationService, serviceToken: string, carry?: CarryEngine) {
+  let scanCache: { at: number; scores: MarketScore[] } | undefined
   return async (req: IncomingMessage, res: ServerResponse) => {
     const send = (code: number, body: unknown) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(body)) }
     try {
@@ -88,7 +116,8 @@ export function createHandler(store: Store, engine: CopyEngine, delegations: Del
         try {
           return send(201, await delegations.prepare(userId, { masterAddress: b.masterAddress, venue: b.venue ?? "hyperliquid", terms: {
             kinds: b.kinds ?? ["spot", "perp"], symbols: b.symbols ?? [], maxOrderUsd: b.maxOrderUsd, maxLeverage: b.maxLeverage ?? 3,
-            maxDailyNotionalUsd: b.maxDailyNotionalUsd, expiresInDays: b.expiresInDays ?? 30 } }))
+            maxDailyNotionalUsd: b.maxDailyNotionalUsd, maxTotalUsd: b.maxTotalUsd ?? b.maxDailyNotionalUsd, windDownHours: b.windDownHours ?? 24,
+            expiresInDays: b.expiresInDays ?? 30 } }))
         } catch (e) { return send(400, { error: (e as Error).message }) }
       }
       if (route === "GET /delegations") return send(200, (await store.listSigners(userId)).map(({ ciphertext, ...pub }) => pub))
@@ -101,6 +130,38 @@ export function createHandler(store: Store, engine: CopyEngine, delegations: Del
           const r = await delegations.activate(userId, dg[1], signature as `0x${string}`)
           return send(200, { delegationId: r.ref, status: r.status, delegateAddress: r.agentAddress, grant: r.grant })
         } catch (e) { return send(409, { error: (e as Error).message }) }
+      }
+      if (carry && route === "GET /carry/markets") {
+        if (!scanCache || Date.now() - scanCache.at > 60_000) scanCache = { at: Date.now(), scores: await carry.scan() }
+        return send(200, scanCache.scores)
+      }
+      if (carry && route === "POST /carry-bots") {
+        const b = await readJson(req)
+        const signer = typeof b.signerRef === "string" ? await store.getSigner(b.signerRef) : undefined
+        const p = parseCarryBot(b, signer, userId)
+        if (typeof p === "string") return send(400, { error: p })
+        // One bot per delegation: the grant's limits are shared, so two bots would split them unpredictably.
+        if ((await store.listCarryBots(userId)).some((x) => x.signerRef === p.signerRef && x.status !== "stopped")) return send(409, { error: "a bot is already running on this delegation" })
+        const bot: CarryBot = { ...p, id: randomUUID(), userId, status: "running", pairs: [], createdAt: Date.now() }
+        await store.saveCarryBot(bot)
+        return send(201, bot)
+      }
+      if (carry && route === "GET /carry-bots") return send(200, await store.listCarryBots(userId))
+      const cb = url.pathname.match(/^\/carry-bots\/([\w-]+)(\/stop)?$/)
+      if (carry && cb) {
+        const bot = await store.getCarryBot(cb[1])
+        if (!bot || bot.userId !== userId) return send(404, { error: "not found" })
+        if (!cb[2] && req.method === "GET") {
+          const earnedUsd = await carry.earnings(bot).catch(() => undefined)
+          return send(200, { ...bot, earnedUsd, orders: (await store.listCarryOrders(bot.id)).slice(0, 100) })
+        }
+        if (cb[2] && req.method === "POST") {
+          // Stopping only closes positions, so it needs no signature; revoking the delegation does.
+          if (bot.status !== "running") return send(200, bot)
+          const next: CarryBot = { ...bot, status: bot.pairs.length ? "stopping" : "stopped", stopReason: "Stopped by you" }
+          await store.saveCarryBot(next)
+          return send(200, next)
+        }
       }
       if (route === "GET /leaders") return send(200, (await store.activeLeaders()).map((l) => ({ id: l.id, displayName: l.displayName ?? l.id, venue: l.venue })))
       if (route === "GET /subscriptions") return send(200, await store.listSubscriptions(userId))

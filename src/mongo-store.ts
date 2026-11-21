@@ -1,6 +1,6 @@
 import { MongoClient, type Collection, type Db } from "mongodb"
 import type { Store } from "./store.ts"
-import type { CopyOrder, Leader, Position, SignerRecord, Subscription } from "./types.ts"
+import type { CarryBot, CarryOrder, CopyOrder, Leader, Position, SignerRecord, Subscription } from "./types.ts"
 
 const strip = <T = any>(d: any): T | undefined => { if (!d) return undefined; const { _id, ...rest } = d as any; return rest as T }
 
@@ -13,6 +13,9 @@ export class MongoStore implements Store {
   private leaders: Collection<any>
   private signers: Collection<any>
   private usage: Collection<any>
+  private exposure: Collection<any>
+  private carry: Collection<any>
+  private carryOrders: Collection<any>
 
   private constructor(db: Db) {
     this.db = db
@@ -23,6 +26,9 @@ export class MongoStore implements Store {
     this.leaders = db.collection("leaders")
     this.signers = db.collection("signers")
     this.usage = db.collection("delegation_usage")
+    this.exposure = db.collection("delegation_exposure")
+    this.carry = db.collection("carry_bots")
+    this.carryOrders = db.collection("carry_orders")
   }
 
   static async connect(url: string, dbName = "copy_trading") {
@@ -38,6 +44,9 @@ export class MongoStore implements Store {
       this.subs.createIndex({ leaderId: 1, status: 1 }),
       this.orders.createIndex({ userId: 1, ts: -1 }),
       this.positions.createIndex({ subId: 1 }),
+      this.carry.createIndex({ userId: 1 }),
+      this.carry.createIndex({ status: 1 }),
+      this.carryOrders.createIndex({ botId: 1, ts: -1 }),
     ])
   }
 
@@ -77,6 +86,19 @@ export class MongoStore implements Store {
     const d = await this.usage.findOneAndUpdate({ _id: `${ref}|${day}` }, { $inc: { usd } }, { upsert: true, returnDocument: "after" })
     return d!.usd as number
   }
+
+  async addOpenNotional(ref: string, usd: number) {
+    // Clamp in the same atomic update so a close never drives the total negative.
+    const d = await this.exposure.findOneAndUpdate({ _id: ref }, [{ $set: { usd: { $max: [0, { $add: [{ $ifNull: ["$usd", 0] }, usd] }] } } }], { upsert: true, returnDocument: "after" })
+    return d!.usd as number
+  }
+
+  async saveCarryBot(b: CarryBot) { await this.carry.replaceOne({ _id: b.id }, { ...b, _id: b.id }, { upsert: true }) }
+  async getCarryBot(id: string) { return strip(await this.carry.findOne({ _id: id })) }
+  async listCarryBots(userId: string) { return (await this.carry.find({ userId }).toArray()).map((d) => strip(d)!) }
+  async workingCarryBots() { return (await this.carry.find({ status: { $ne: "stopped" } }).toArray()).map((d) => strip(d)!) }
+  async saveCarryOrder(o: CarryOrder) { await this.carryOrders.insertOne({ ...o, _id: o.id } as any) }
+  async listCarryOrders(botId: string) { return (await this.carryOrders.find({ botId }).sort({ ts: -1 }).limit(500).toArray()).map((d) => strip(d)!) }
 
   async close() { await this.db.client.close() }
 }

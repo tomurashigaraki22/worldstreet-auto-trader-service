@@ -1,4 +1,4 @@
-import type { CopyOrder, Leader, Position, SignerRecord, Subscription } from "./types.ts"
+import type { CarryBot, CarryOrder, CopyOrder, Leader, Position, SignerRecord, Subscription } from "./types.ts"
 
 export interface Store {
   saveSubscription(s: Subscription): Promise<void>
@@ -21,6 +21,15 @@ export interface Store {
   listSigners(userId: string): Promise<SignerRecord[]>
   /** Atomically add to a delegation's notional for a UTC day; returns the new total. */
   addDailyNotional(ref: string, day: string, usd: number): Promise<number>
+  /** Atomically add to what a delegation holds open (never below zero); returns the new total. */
+  addOpenNotional(ref: string, usd: number): Promise<number>
+  saveCarryBot(b: CarryBot): Promise<void>
+  getCarryBot(id: string): Promise<CarryBot | undefined>
+  listCarryBots(userId: string): Promise<CarryBot[]>
+  /** Bots the strategy loop still has to act on: running or winding down. */
+  workingCarryBots(): Promise<CarryBot[]>
+  saveCarryOrder(o: CarryOrder): Promise<void>
+  listCarryOrders(botId: string): Promise<CarryOrder[]>
 }
 
 export class MemoryStore implements Store {
@@ -50,5 +59,15 @@ export class MemoryStore implements Store {
   private usage = new Map<string, number>()
   async listSigners(userId: string) { return [...this.signers.values()].filter((r) => r.userId === userId) }
   async addDailyNotional(ref: string, day: string, usd: number) { const k = `${ref}|${day}`; const n = (this.usage.get(k) ?? 0) + usd; this.usage.set(k, n); return n }
+  private open = new Map<string, number>()
+  async addOpenNotional(ref: string, usd: number) { const n = Math.max(0, (this.open.get(ref) ?? 0) + usd); this.open.set(ref, n); return n }
+  private carry = new Map<string, CarryBot>()
+  private carryOrders: CarryOrder[] = []
+  async saveCarryBot(b: CarryBot) { this.carry.set(b.id, b) }
+  async getCarryBot(id: string) { return this.carry.get(id) }
+  async listCarryBots(userId: string) { return [...this.carry.values()].filter((b) => b.userId === userId) }
+  async workingCarryBots() { return [...this.carry.values()].filter((b) => b.status !== "stopped") }
+  async saveCarryOrder(o: CarryOrder) { this.carryOrders.push(o) }
+  async listCarryOrders(botId: string) { return this.carryOrders.filter((o) => o.botId === botId).sort((a, b) => b.ts - a.ts) }
   async claim(key: string) { if (this.claims.has(key)) return false; this.claims.add(key); return true }
 }

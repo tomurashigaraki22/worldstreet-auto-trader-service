@@ -17,3 +17,9 @@ export interface VenueAdapter {
   id: string
   placeOrder(signer: TradeSigner, order: VenueOrder): Promise<VenueFill>
 }
+
+/** What the carry bot needs from a venue beyond placing orders. */
+export interface CarryVenue extends VenueAdapter {
+  updateLeverage(signer: TradeSigner, coin: string, leverage: number, isCross: boolean): Promise<void>
+  szDecimals(kind: MarketKind, symbol: string): Promise<number | undefined>
+}
