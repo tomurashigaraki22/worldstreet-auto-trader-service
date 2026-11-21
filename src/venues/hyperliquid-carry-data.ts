@@ -8,6 +8,8 @@ export interface CarryMarket {
   spotMid: number
   /** Funding paid per hour, as a fraction (positive: longs pay shorts). */
   fundingHourly: number
+  /** USD traded on the spot market in the last 24h: how much a pair can enter and leave without moving the price. */
+  spotVolumeUsd: number
 }
 
 export interface CarryAccount {
@@ -56,12 +58,13 @@ export class HyperliquidCarryData implements CarryMarketData {
     const spotCtx = new Map<string, any>(spotCtxs.map((c: any) => [c.coin, c]))
     // Spot price per base token, USDC-quoted pairs only.
     const spotMid = new Map<string, number>()
+    const spotVol = new Map<string, number>()
     for (const pair of spotMeta.universe) {
       const [base, quote] = pair.tokens
       if (tokenName.get(quote) !== "USDC") continue
       const ctx = spotCtx.get(pair.name)
       const px = Number(ctx?.midPx ?? ctx?.markPx)
-      if (px > 0) spotMid.set(tokenName.get(base)!, px)
+      if (px > 0) { spotMid.set(tokenName.get(base)!, px); spotVol.set(tokenName.get(base)!, Number(ctx?.dayNtlVlm ?? 0)) }
     }
     const out: CarryMarket[] = []
     meta.universe.forEach((u: any, i: number) => {
@@ -71,7 +74,7 @@ export class HyperliquidCarryData implements CarryMarketData {
       const perpMid = Number(ctx?.midPx ?? ctx?.markPx)
       const sMid = spotMid.get(spotToken)
       if (!(perpMid > 0) || !sMid) return
-      out.push({ coin: u.name, spotToken, perpMid, spotMid: sMid, fundingHourly: Number(ctx.funding) })
+      out.push({ coin: u.name, spotToken, perpMid, spotMid: sMid, fundingHourly: Number(ctx.funding), spotVolumeUsd: spotVol.get(spotToken) ?? 0 })
     })
     return out
   }

@@ -8,6 +8,8 @@ export const SPOT_FOR_PERP: Record<string, string> = {
   ETH: "UETH",
   SOL: "USOL",
   HYPE: "HYPE",
+  ZEC: "UZEC",
+  PUMP: "UPUMP",
 }
 
 const PERP_FOR_SPOT: Record<string, string> = Object.fromEntries(Object.entries(SPOT_FOR_PERP).map(([p, s]) => [s, p]))

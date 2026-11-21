@@ -15,7 +15,7 @@ const user = privateKeyToAccount(generatePrivateKey())
 const terms = { kinds: ["spot" as const, "perp" as const], symbols: ["BTC", "ETH"], maxOrderUsd: 500, maxLeverage: 1, maxDailyNotionalUsd: 5000, maxTotalUsd: 2000, windDownHours: 24, expiresInDays: 30 }
 /** Hourly rate for a given APR. */
 const hourly = (a: number) => a / HOURS_PER_YEAR
-const market = (o: Partial<CarryMarket> = {}): CarryMarket => ({ coin: "BTC", spotToken: "UBTC", perpMid: 100, spotMid: 100, fundingHourly: hourly(0.15), ...o })
+const market = (o: Partial<CarryMarket> = {}): CarryMarket => ({ coin: "BTC", spotToken: "UBTC", perpMid: 100, spotMid: 100, fundingHourly: hourly(0.15), spotVolumeUsd: 50_000_000, ...o })
 const steady = (a: number, n = 72) => Array.from({ length: n }, () => hourly(a))
 
 async function signGrant(td: any) {
@@ -85,6 +85,7 @@ describe("market scoring", () => {
     expect(scoreMarket(market(), choppy, cfg)).toMatchObject({ eligible: false, reason: "funding not steady" })
     expect(scoreMarket(market({ fundingHourly: -0.00001 }), steady(0.15), cfg)).toMatchObject({ eligible: false, reason: "funding negative right now" })
     expect(scoreMarket(market({ perpMid: 101 }), steady(0.15), cfg)).toMatchObject({ eligible: false, reason: "spot and perp prices too far apart" })
+    expect(scoreMarket(market({ spotVolumeUsd: 400_000 }), steady(0.15), cfg)).toMatchObject({ eligible: false, reason: "spot market too thin" })
   })
 })
 
@@ -231,12 +232,12 @@ describe("Hyperliquid carry data", () => {
       metaAndAssetCtxs: [{ universe: [{ name: "BTC", szDecimals: 5 }, { name: "DOGE", szDecimals: 0 }] }, [{ funding: "0.0000125", midPx: "60100" }, { funding: "0", midPx: "0.1" }]],
       spotMetaAndAssetCtxs: [
         { tokens: [{ index: 0, name: "USDC" }, { index: 1, name: "JUNK" }, { index: 2, name: "UBTC" }], universe: [{ name: "@1", index: 1, tokens: [1, 0] }, { name: "@2", index: 2, tokens: [2, 0] }] },
-        [{ coin: "@2", midPx: "60000" }, { coin: "@1", midPx: "0.00004" }],
+        [{ coin: "@2", midPx: "60000", dayNtlVlm: "176000000" }, { coin: "@1", midPx: "0.00004" }],
       ],
     }
     const fetch = (async (_u: string, init: any) => ({ ok: true, json: async () => replies[JSON.parse(init.body).type] })) as unknown as typeof globalThis.fetch
     const [btc, ...rest] = await new HyperliquidCarryData({ fetch }).markets()
-    expect(btc).toMatchObject({ coin: "BTC", spotToken: "UBTC", perpMid: 60100, spotMid: 60000, fundingHourly: 0.0000125 })
+    expect(btc).toMatchObject({ coin: "BTC", spotToken: "UBTC", perpMid: 60100, spotMid: 60000, fundingHourly: 0.0000125, spotVolumeUsd: 176000000 })
     expect(rest).toEqual([])
   })
 })

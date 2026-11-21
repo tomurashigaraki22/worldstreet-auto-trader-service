@@ -25,6 +25,8 @@ export const MIN_POSITIVE_SHARE = 0.75
 export const LIQUIDATION_BUFFER = 0.25
 /** Hyperliquid's minimum order value, plus room for price movement. */
 export const MIN_LEG_USD = 12
+/** Skip markets whose spot side traded less than this in 24h: too thin to enter and leave cleanly. */
+export const MIN_SPOT_VOLUME_USD = 1_000_000
 /** Spot buy fees come out of the bought token; hedge what actually arrives. */
 export const SPOT_FEE_BUFFER = 0.001
 
@@ -52,6 +54,7 @@ export function scoreMarket(m: CarryMarket, history: number[], cfg: Pick<CarryCo
   const base = { coin: m.coin, avgApr, currentApr: apr(m.fundingHourly), positiveShare, basisBps: basisBps(m) }
   const no = (reason: string) => ({ ...base, eligible: false, reason })
   if (history.length < ENTRY_LOOKBACK_HOURS * 0.8) return no("not enough funding history")
+  if (m.spotVolumeUsd < MIN_SPOT_VOLUME_USD) return no("spot market too thin")
   if (avgApr < cfg.minEntryApr) return no("funding too low")
   if (positiveShare < MIN_POSITIVE_SHARE) return no("funding not steady")
   if (m.fundingHourly <= 0) return no("funding negative right now")
