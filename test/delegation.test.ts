@@ -38,7 +38,7 @@ describe("grant creation", () => {
   it("shows the user exactly what they sign, with trade-only scope and no key", async () => {
     const { svc } = setup()
     const p = await svc.prepare("u1", { masterAddress: user.address, venue: "hyperliquid", terms })
-    expect(Object.keys(p).sort()).toEqual(["delegateAddress", "delegationId", "typedData"])
+    expect(Object.keys(p).sort()).toEqual(["agentName", "delegateAddress", "delegationId", "typedData"])
     expect(p.typedData.message).toMatchObject({ scope: "trade-only", kinds: "perp", symbols: "BTC,ETH", maxOrderUsd: "500", delegator: user.address.toLowerCase() })
     expect(JSON.stringify(p)).not.toMatch(/0x[0-9a-f]{64}\b/)
   })

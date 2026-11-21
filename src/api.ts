@@ -121,6 +121,13 @@ export function createHandler(store: Store, engine: CopyEngine, delegations: Del
         } catch (e) { return send(400, { error: (e as Error).message }) }
       }
       if (route === "GET /delegations") return send(200, (await store.listSigners(userId)).map(({ ciphertext, ...pub }) => pub))
+      const va = url.pathname.match(/^\/delegations\/([\w-]+)\/(venue-approval|revocation)$/)
+      if (va) {
+        try {
+          if (va[2] === "revocation" && req.method === "GET") return send(200, { typedData: await delegations.revocationFor(userId, va[1]) })
+          if (va[2] === "venue-approval" && req.method === "POST") { await delegations.submitVenueApproval(userId, va[1], await readJson(req)); return send(200, { ok: true }) }
+        } catch (e) { return send(409, { error: (e as Error).message }) }
+      }
       const dg = url.pathname.match(/^\/delegations\/([\w-]+)\/(activate|revoke)$/)
       if (dg && req.method === "POST") {
         const { signature } = await readJson(req)

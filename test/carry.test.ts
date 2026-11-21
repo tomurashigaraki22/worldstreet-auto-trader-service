@@ -240,3 +240,24 @@ describe("Hyperliquid carry data", () => {
     expect(rest).toEqual([])
   })
 })
+
+describe("venue approval relay", () => {
+  it("forwards only an approval of this delegation's key, under its expiring name", async () => {
+    const { HyperliquidAttachment } = await import("../src/venues/hyperliquid-attach.ts")
+    const sent: any[] = []
+    const fetch = (async (_u: string, init: any) => { sent.push(JSON.parse(init.body)); return { ok: true, json: async () => ({ status: "ok" }) } }) as unknown as typeof globalThis.fetch
+    const clock = { t: 1_800_000_000_000 }
+    const store = new MemoryStore()
+    const svc = new DelegationService(store, masterKey, [new HyperliquidAttachment({ fetch })], () => clock.t)
+    const p = await svc.prepare("u1", { masterAddress: user.address, venue: "hyperliquid", terms })
+    expect(p.agentName).toBe(`vivid valid_until ${(Number(p.typedData.message.expiresAt) + 24 * 3600) * 1000}`)
+    const signed = (o: object = {}) => ({ action: { type: "approveAgent", signatureChainId: "0xa4b1", hyperliquidChain: "Mainnet", agentAddress: p.delegateAddress, agentName: p.agentName, nonce: 5, ...o }, nonce: 5, signature: { r: "0x1", s: "0x2", v: 27 } })
+    await expect(svc.submitVenueApproval("u1", p.delegationId, signed({ agentAddress: "0x" + "9".repeat(40) }))).rejects.toThrow("different key")
+    await expect(svc.submitVenueApproval("u1", p.delegationId, signed({ agentName: "vivid" }))).rejects.toThrow("wrong name")
+    await expect(svc.submitVenueApproval("u1", p.delegationId, signed({ hyperliquidChain: "Testnet" }))).rejects.toThrow("mainnet")
+    await expect(svc.submitVenueApproval("u2", p.delegationId, signed())).rejects.toThrow("not found")
+    expect(sent).toHaveLength(0)
+    await svc.submitVenueApproval("u1", p.delegationId, signed())
+    expect(sent[0].action.agentAddress).toBe(p.delegateAddress)
+  })
+})

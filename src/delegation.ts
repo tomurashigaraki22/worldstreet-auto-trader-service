@@ -49,6 +49,21 @@ export const MAX_WIND_DOWN_HOURS = 72
 export interface VenueAttachment {
   venue: string
   verify(delegator: string, delegate: string): Promise<boolean>
+  /** Forward the user's own signed approval of the delegate to the venue. Checked against `expected` first. */
+  submitApproval?(signed: unknown, expected: { delegate: string; agentName: string }): Promise<void>
+}
+
+/**
+ * The name the venue approval must carry. The suffix makes the venue itself
+ * retire the key when the grant's wind-down ends, so even a bug here could not
+ * keep it alive.
+ */
+export function venueAgentName(rec: SignerRecord): string {
+  return `vivid valid_until ${(rec.grant.expiresAt + rec.grant.windDownHours * 3600) * 1000}`
+}
+
+export function revocationTypedData(rec: SignerRecord) {
+  return { domain: DOMAIN, types: { Revocation: TYPES.Revocation }, primaryType: "Revocation" as const, message: { delegator: rec.masterAddress, delegationId: rec.ref, action: "revoke" } }
 }
 
 export type Intent = { venue: string; kind: MarketKind; symbol: string; notionalUsd: number; reduceOnly: boolean }
@@ -116,13 +131,26 @@ export class DelegationService implements Authorizer {
       grant: { kinds: [...new Set(terms.kinds)], symbols: [...new Set(terms.symbols)], maxOrderUsd: terms.maxOrderUsd, maxLeverage: terms.maxLeverage, maxDailyNotionalUsd: terms.maxDailyNotionalUsd, maxTotalUsd: terms.maxTotalUsd, windDownHours: terms.windDownHours, expiresAt: Math.floor(this.now() / 1000) + terms.expiresInDays * 86400 },
     }
     await this.store.saveSigner(rec)
-    return { delegationId: rec.ref, delegateAddress: rec.agentAddress, typedData: grantTypedData(rec) }
+    return { delegationId: rec.ref, delegateAddress: rec.agentAddress, agentName: venueAgentName(rec), typedData: grantTypedData(rec) }
   }
 
   private async owned(userId: string, ref: string) {
     const rec = await this.store.getSigner(ref)
     if (!rec || rec.userId !== userId) throw new Error("delegation not found")
     return rec
+  }
+
+  /** Step 1b: pass the user's signed venue approval through, only for this delegation's own key and name. */
+  async submitVenueApproval(userId: string, ref: string, signed: unknown) {
+    const rec = await this.owned(userId, ref)
+    if (rec.status !== "pending") throw new Error("delegation is not waiting for approval")
+    const venue = this.attachments.get(rec.venue)!
+    if (!venue.submitApproval) throw new Error(`approve the delegate on ${rec.venue} directly`)
+    await venue.submitApproval(signed, { delegate: rec.agentAddress, agentName: venueAgentName(rec) })
+  }
+
+  async revocationFor(userId: string, ref: string) {
+    return revocationTypedData(await this.owned(userId, ref))
   }
 
   /** Step 2: the user's signature must recover to the delegator and the venue must already list the delegate. */
