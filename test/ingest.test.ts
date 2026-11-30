@@ -68,6 +68,20 @@ describe("ingestor end to end", () => {
     await t.ing.pollOnce()
     expect(t.placed.map((o) => o.symbol).sort()).toEqual(["BTC", "HYPE"])
   })
+  it("copies a pushed fill once, and the backup sweep doesn't copy it again", async () => {
+    const t = build([fill()], 1000)
+    await t.ready()
+    await t.ing.processFills((await t.store.getLeader("L"))!, [fill()])
+    expect(t.placed).toHaveLength(1)
+    await t.ing.pollOnce()
+    expect(t.placed).toHaveLength(1)
+  })
+  it("ignores pushed fills from before the cursor", async () => {
+    const t = build([], 3000)
+    await t.ready()
+    await t.ing.processFills((await t.store.getLeader("L"))!, [fill({ time: 2000 })])
+    expect(t.placed).toHaveLength(0)
+  })
   it("never copies history: the first poll only plants the cursor", async () => {
     const t = build([fill({ time: 10 })], undefined)
     await t.ready()

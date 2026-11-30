@@ -95,10 +95,16 @@ export class HyperliquidFillIngestor {
     return this.spotNames
   }
 
+  /** Leader equity for sizing, cached a minute: it moves slowly next to how often busy leaders trade. */
+  private equityCache = new Map<string, { at: number; v: number }>()
   private async equityUsd(address: string): Promise<number> {
+    const hit = this.equityCache.get(address)
+    if (hit && this.now() - hit.at < 60_000) return hit.v
     const [perp, spot] = await Promise.all([this.info({ type: "clearinghouseState", user: address }), this.info({ type: "spotClearinghouseState", user: address })])
     const usdc = (spot.balances ?? []).find((b: any) => b.coin === "USDC")
-    return Number(perp.marginSummary?.accountValue ?? 0) + Number(usdc?.total ?? 0)
+    const v = Number(perp.marginSummary?.accountValue ?? 0) + Number(usdc?.total ?? 0)
+    this.equityCache.set(address, { at: this.now(), v })
+    return v
   }
 
   /** Poll one leader. The first poll only plants the cursor so history is never copied. */
@@ -108,6 +114,13 @@ export class HyperliquidFillIngestor {
       return 0
     }
     const fills: HlFill[] = await this.info({ type: "userFillsByTime", user: leader.address, startTime: leader.cursor })
+    return this.processFills(leader, fills)
+  }
+
+  /** Turn fills (polled or pushed) into copy events. Only fills at or after the cursor count. */
+  async processFills(leader: Leader, all: HlFill[]): Promise<number> {
+    if (leader.cursor === undefined) return 0
+    const fills = all.filter((f) => f.time >= leader.cursor!)
     if (!fills.length) return 0
     const spotNames = await this.loadSpotNames()
     const events = normalizeFills(leader, fills, await this.equityUsd(leader.address), (coin) => {
@@ -123,15 +136,25 @@ export class HyperliquidFillIngestor {
   /* One poll per leader at a time; a request that arrives mid-poll runs once more after. */
   private busy = new Set<string>()
   private again = new Set<string>()
-  private async pollGuarded(leader: Leader) {
-    if (this.busy.has(leader.id)) { this.again.add(leader.id); return }
+  /** Pushed fills waiting for this leader's turn. */
+  private pushed = new Map<string, HlFill[]>()
+  private async pollGuarded(leader: Leader, fills?: HlFill[]) {
+    if (fills) this.pushed.set(leader.id, [...(this.pushed.get(leader.id) ?? []), ...fills])
+    else this.again.add(leader.id)
+    if (this.busy.has(leader.id)) return
     this.busy.add(leader.id)
     try {
-      do {
-        this.again.delete(leader.id)
+      while (this.again.has(leader.id) || this.pushed.has(leader.id)) {
         const fresh = (await this.store.getLeader(leader.id)) ?? leader
-        try { await this.pollLeader(fresh) } catch (err) { this.onError(leader.id, err) }
-      } while (this.again.has(leader.id))
+        const batch = this.pushed.get(leader.id)
+        this.pushed.delete(leader.id)
+        const poll = this.again.delete(leader.id)
+        try {
+          // Pushed fills need no request; a sweep asks the venue for anything missed.
+          if (batch?.length) await this.processFills(fresh, batch)
+          if (poll) await this.pollLeader((await this.store.getLeader(leader.id)) ?? fresh)
+        } catch (err) { this.onError(leader.id, err) }
+      }
     } finally { this.busy.delete(leader.id) }
   }
 
@@ -153,6 +176,7 @@ export class HyperliquidFillIngestor {
   private wsPing?: ReturnType<typeof setInterval>
   private wsRefresh?: ReturnType<typeof setInterval>
   private debounce = new Map<string, ReturnType<typeof setTimeout>>()
+  private burst = new Map<string, HlFill[]>()
   private stopped = false
 
   private async subscribeLeaders() {
@@ -183,12 +207,16 @@ export class HyperliquidFillIngestor {
       try { m = JSON.parse(String(ev.data)) } catch { return }
       if (m?.channel !== "userFills" || m.data?.isSnapshot || !m.data?.fills?.length) return
       const user = String(m.data.user ?? "").toLowerCase()
+      // The push carries the fills themselves. Collect a burst briefly (one order
+      // often fills in pieces) so the pieces merge into one copied trade.
+      this.burst.set(user, [...(this.burst.get(user) ?? []), ...(m.data.fills as HlFill[])])
       clearTimeout(this.debounce.get(user))
-      // A burst of fills from one order arrives as several pushes; poll once after it settles.
       this.debounce.set(user, setTimeout(async () => {
         this.debounce.delete(user)
+        const fills = this.burst.get(user) ?? []
+        this.burst.delete(user)
         const leader = (await this.store.activeLeaders()).find((l) => l.address === user)
-        if (leader) await this.pollGuarded(leader)
+        if (leader && fills.length) await this.pollGuarded(leader, fills)
       }, 400))
     }
     ws.onclose = () => {
