@@ -29,7 +29,8 @@ const carry = new CarryEngine(store, delegations, signers, hyperliquid, new Hype
 const bots = new BotEngine(store, delegations, signers, hyperliquid)
 const stats = new HyperliquidLeaderStats()
 const ingestor = new HyperliquidFillIngestor(store, engine)
-ingestor.start(Number(process.env.POLL_INTERVAL_MS ?? 2000))
+// Live fills over the websocket; this interval is only the backup sweep.
+ingestor.start(Number(process.env.POLL_INTERVAL_MS ?? 60_000))
 // The carry loop only trades when switched on; the API still lists markets and bots without it.
 if (process.env.CARRY_ENABLED === "1") {
   const every = Number(process.env.CARRY_INTERVAL_MS ?? 300_000)

@@ -120,16 +120,95 @@ export class HyperliquidFillIngestor {
     return events.length
   }
 
+  /* One poll per leader at a time; a request that arrives mid-poll runs once more after. */
+  private busy = new Set<string>()
+  private again = new Set<string>()
+  private async pollGuarded(leader: Leader) {
+    if (this.busy.has(leader.id)) { this.again.add(leader.id); return }
+    this.busy.add(leader.id)
+    try {
+      do {
+        this.again.delete(leader.id)
+        const fresh = (await this.store.getLeader(leader.id)) ?? leader
+        try { await this.pollLeader(fresh) } catch (err) { this.onError(leader.id, err) }
+      } while (this.again.has(leader.id))
+    } finally { this.busy.delete(leader.id) }
+  }
+
   async pollOnce(): Promise<void> {
     if (this.running) return
     this.running = true
     try {
-      for (const leader of await this.store.activeLeaders()) {
-        try { await this.pollLeader(leader) } catch (err) { this.onError(leader.id, err) }
-      }
+      for (const leader of await this.store.activeLeaders()) await this.pollGuarded(leader)
     } finally { this.running = false }
   }
 
-  start(intervalMs = 2000) { this.timer ??= setInterval(() => void this.pollOnce(), intervalMs) }
-  stop() { if (this.timer) clearInterval(this.timer); this.timer = undefined }
+  /* Live trigger: the venue's websocket pushes each leader's fills the moment
+     they happen, without using the request budget. On a push we poll that one
+     leader right away (the REST poll stays the single source of truth, with its
+     cursor and idempotency); the slow sweep in start() is only a backup. */
+  private ws?: WebSocket
+  private wsSubs = new Set<string>()
+  private wsRetry = 0
+  private wsPing?: ReturnType<typeof setInterval>
+  private wsRefresh?: ReturnType<typeof setInterval>
+  private debounce = new Map<string, ReturnType<typeof setTimeout>>()
+  private stopped = false
+
+  private async subscribeLeaders() {
+    const ws = this.ws
+    if (!ws || ws.readyState !== WebSocket.OPEN) return
+    for (const l of await this.store.activeLeaders()) {
+      if (this.wsSubs.has(l.address)) continue
+      ws.send(JSON.stringify({ method: "subscribe", subscription: { type: "userFills", user: l.address } }))
+      this.wsSubs.add(l.address)
+    }
+  }
+
+  private connectWs() {
+    if (this.stopped || typeof WebSocket === "undefined") return
+    const url = this.apiUrl.replace(/^http/, "ws") + "/ws"
+    const ws = new WebSocket(url)
+    this.ws = ws
+    ws.onopen = () => {
+      this.wsRetry = 0
+      this.wsSubs.clear()
+      void this.subscribeLeaders()
+      clearInterval(this.wsPing); clearInterval(this.wsRefresh)
+      this.wsPing = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ method: "ping" })), 50_000)
+      this.wsRefresh = setInterval(() => void this.subscribeLeaders(), 60_000) // picks up newly added leaders
+    }
+    ws.onmessage = (ev) => {
+      let m: any
+      try { m = JSON.parse(String(ev.data)) } catch { return }
+      if (m?.channel !== "userFills" || m.data?.isSnapshot || !m.data?.fills?.length) return
+      const user = String(m.data.user ?? "").toLowerCase()
+      clearTimeout(this.debounce.get(user))
+      // A burst of fills from one order arrives as several pushes; poll once after it settles.
+      this.debounce.set(user, setTimeout(async () => {
+        this.debounce.delete(user)
+        const leader = (await this.store.activeLeaders()).find((l) => l.address === user)
+        if (leader) await this.pollGuarded(leader)
+      }, 400))
+    }
+    ws.onclose = () => {
+      clearInterval(this.wsPing); clearInterval(this.wsRefresh)
+      if (this.stopped) return
+      setTimeout(() => this.connectWs(), Math.min(30_000, 1000 * 2 ** this.wsRetry++))
+    }
+    ws.onerror = () => { try { ws.close() } catch { /* closing anyway */ } }
+  }
+
+  /** Live pushes plus a slow backup sweep (default once a minute). */
+  start(intervalMs = 60_000) {
+    this.stopped = false
+    this.connectWs()
+    this.timer ??= setInterval(() => void this.pollOnce(), intervalMs)
+  }
+  stop() {
+    this.stopped = true
+    if (this.timer) clearInterval(this.timer); this.timer = undefined
+    clearInterval(this.wsPing); clearInterval(this.wsRefresh)
+    this.ws?.close()
+  }
 }
