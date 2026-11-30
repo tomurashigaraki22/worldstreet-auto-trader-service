@@ -32,9 +32,15 @@ export class HyperliquidLeaderStats {
     return r.json()
   }
 
+  /** Fresh stats, or the last good ones if a refresh fails (the venue throttles bursts). */
   async get(address: string): Promise<LeaderStats> {
     const hit = this.cache.get(address)
     if (hit && Date.now() - hit.at < TTL) return hit.v
+    try { return await this.load(address) }
+    catch (err) { if (hit) return hit.v; throw err }
+  }
+
+  private async load(address: string): Promise<LeaderStats> {
     const since = Date.now() - 30 * 86_400_000
     const [portfolio, state, fills] = await Promise.all([
       this.info({ type: "portfolio", user: address }),

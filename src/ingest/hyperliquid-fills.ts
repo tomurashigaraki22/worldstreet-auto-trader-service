@@ -79,8 +79,16 @@ export class HyperliquidFillIngestor {
   /** "@107" / "PURR/USDC" -> base token name, as the adapter keys spot markets. */
   private loadSpotNames(): Promise<Map<string, string>> {
     this.spotNames ??= this.info({ type: "spotMeta" }).then((m) => {
+      // Pairs name their tokens by token index, which is not always the token's
+      // position in the list. Look tokens up by index, and skip any pair whose
+      // token is missing rather than failing every leader's poll.
+      const byIndex = new Map<number, string>()
+      for (const [i, t] of (m.tokens ?? []).entries()) byIndex.set(typeof t?.index === "number" ? t.index : i, t?.name)
       const map = new Map<string, string>()
-      for (const p of m.universe) map.set(p.name, m.tokens[p.tokens[0]].name)
+      for (const p of m.universe ?? []) {
+        const name = byIndex.get(p?.tokens?.[0])
+        if (p?.name && name) map.set(p.name, name)
+      }
       return map
     })
     this.spotNames.catch(() => { this.spotNames = undefined })

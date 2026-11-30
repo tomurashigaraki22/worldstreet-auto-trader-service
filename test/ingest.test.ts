@@ -35,7 +35,7 @@ describe("normalizeFills", () => {
 
 describe("ingestor end to end", () => {
   const sub: Subscription = { id: "s", userId: "u", leaderId: "L", status: "active", allocationUsd: 1000, sizing: { type: "proportional" }, venues: ["hyperliquid"], kinds: ["perp", "spot"], maxLeverage: 2, maxOrderUsd: 5000, maxSlippageBps: 100, signerRef: "r", createdAt: 0 }
-  function build(fills: HlFill[], cursor?: number) {
+  function build(fills: HlFill[], cursor?: number, spotMeta: unknown = { universe: [], tokens: [] }) {
     const placed: VenueOrder[] = []
     const store = new MemoryStore()
     const engine = new CopyEngine(store, { get: async () => tradeOnly({ address: "0x", signAction: async () => "s" }) }, [{ id: "hyperliquid", placeOrder: async (_s, o) => { placed.push(o); return { filledSize: o.size, avgPrice: o.limitPrice } } }], { authorize: async () => ({ ok: true as const, release: async () => {} }) })
@@ -44,7 +44,7 @@ describe("ingestor end to end", () => {
       if (b.type === "userFillsByTime") return Response.json(fills.filter((f) => f.time >= b.startTime))
       if (b.type === "clearinghouseState") return Response.json({ marginSummary: { accountValue: "90000" } })
       if (b.type === "spotClearinghouseState") return Response.json({ balances: [{ coin: "USDC", total: "10000" }] })
-      return Response.json({ universe: [], tokens: [] })
+      return Response.json(spotMeta)
     }) as unknown as typeof fetch
     const ing = new HyperliquidFillIngestor(store, engine, { fetch: fetchMock, now: () => 5000 })
     return { store, ing, placed, ready: async () => { await store.saveSubscription(sub); await store.saveLeader({ ...leader, cursor }) } }
@@ -59,6 +59,14 @@ describe("ingestor end to end", () => {
     expect((await t.store.getLeader("L"))?.cursor).toBe(2000)
     await t.ing.pollOnce() // same fill re-served from the inclusive cursor
     expect(t.placed).toHaveLength(1)
+  })
+  it("keeps copying when spot pairs name tokens by an index that isn't their list position", async () => {
+    // Live spotMeta has gaps: token indexes run past the list length and some pairs point at missing tokens.
+    const meta = { tokens: [{ name: "USDC", index: 0 }, { name: "HYPE", index: 150 }], universe: [{ name: "@107", tokens: [150, 0] }, { name: "@999", tokens: [999, 0] }] }
+    const t = build([fill(), fill({ coin: "@107", oid: 2, tid: 2 })], 1000, meta)
+    await t.ready()
+    await t.ing.pollOnce()
+    expect(t.placed.map((o) => o.symbol).sort()).toEqual(["BTC", "HYPE"])
   })
   it("never copies history: the first poll only plants the cursor", async () => {
     const t = build([fill({ time: 10 })], undefined)
