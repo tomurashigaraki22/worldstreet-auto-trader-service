@@ -6,6 +6,10 @@ import type { DelegationService } from "./delegation.ts"
 import type { CarryBot, CarryConfig, LeaderEvent, MarketKind, SignerRecord, Subscription } from "./types.ts"
 import { DEFAULT_CONFIG, MIN_LEG_USD, type CarryEngine, type MarketScore } from "./carry.ts"
 import { SPOT_FOR_PERP } from "./markets.ts"
+import { parseBot, type BotEngine } from "./bots.ts"
+import type { HyperliquidLeaderStats } from "./leader-stats.ts"
+import type { TradingBot } from "./types.ts"
+import { copyPnl } from "./copy-pnl.ts"
 
 const KINDS: MarketKind[] = ["spot", "perp"]
 const num = (v: unknown, min: number, max = Infinity) => typeof v === "number" && Number.isFinite(v) && v >= min && v <= max
@@ -71,7 +75,7 @@ async function readJson(req: IncomingMessage): Promise<any> {
   return chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {}
 }
 
-export function createHandler(store: Store, engine: CopyEngine, delegations: DelegationService, serviceToken: string, carry?: CarryEngine) {
+export function createHandler(store: Store, engine: CopyEngine, delegations: DelegationService, serviceToken: string, carry?: CarryEngine, bots?: BotEngine, stats?: HyperliquidLeaderStats, marks?: () => Promise<Record<string, number>>) {
   let scanCache: { at: number; scores: MarketScore[] } | undefined
   return async (req: IncomingMessage, res: ServerResponse) => {
     const send = (code: number, body: unknown) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(body)) }
@@ -170,8 +174,70 @@ export function createHandler(store: Store, engine: CopyEngine, delegations: Del
           return send(200, next)
         }
       }
-      if (route === "GET /leaders") return send(200, (await store.activeLeaders()).map((l) => ({ id: l.id, displayName: l.displayName ?? l.id, venue: l.venue })))
-      if (route === "GET /subscriptions") return send(200, await store.listSubscriptions(userId))
+      if (route === "GET /leaders") {
+        const [leaders, followers] = await Promise.all([store.activeLeaders(), store.followerCounts()])
+        const rows = await Promise.all(leaders.map(async (l) => {
+          const s = stats ? await stats.get(l.address).catch(() => undefined) : undefined
+          const { positions, recent, ...summary } = s ?? ({} as any)
+          // Never the address: the board shows track records, not where to front-run the leader.
+          return { id: l.id, displayName: l.displayName ?? l.id, venue: l.venue, followers: followers[l.id] ?? 0, stats: s ? { ...summary, openPositions: positions.length } : null }
+        }))
+        return send(200, rows)
+      }
+      // Look up any trader by address: is it a real account, and what is its track record?
+      // Copying an address that isn't on the board isn't open yet (copyable: false).
+      const lk = url.pathname.match(/^\/lookup\/(0x[0-9a-fA-F]{40})$/)
+      if (lk && req.method === "GET") {
+        if (!stats) return send(503, { error: "lookups unavailable" })
+        const address = lk[1].toLowerCase()
+        const s = await stats.get(address).catch(() => undefined)
+        if (!s) return send(502, { error: "could not read that account right now" })
+        const empty = s.equityUsd <= 0 && s.trades30d === 0 && s.pnlAllTime === 0 && !s.positions.length
+        if (empty) return send(404, { error: "no trading history on that address" })
+        const leader = (await store.activeLeaders()).find((l) => l.address === address)
+        return send(200, { address, stats: s, leaderId: leader?.id ?? null, copyable: !!leader })
+      }
+      const ld = url.pathname.match(/^\/leaders\/([\w-]+)$/)
+      if (ld && req.method === "GET") {
+        const l = await store.getLeader(ld[1])
+        if (!l?.active) return send(404, { error: "not found" })
+        const followers = (await store.followerCounts())[l.id] ?? 0
+        const s = stats ? await stats.get(l.address).catch(() => undefined) : undefined
+        return send(200, { id: l.id, displayName: l.displayName ?? l.id, venue: l.venue, followers, stats: s ?? null })
+      }
+
+      if (bots && route === "POST /bots") {
+        const b = await readJson(req)
+        const signer = typeof b.signerRef === "string" ? await store.getSigner(b.signerRef) : undefined
+        const p = parseBot(b, signer, userId)
+        if (typeof p === "string") return send(400, { error: p })
+        // One bot per delegation: the signed limits are shared, so two bots would split them unpredictably.
+        if ((await store.listBots(userId)).some((x) => x.signerRef === p.signerRef && x.status !== "stopped")) return send(409, { error: "a bot is already running on this permission" })
+        const bot: TradingBot = { ...p, id: randomUUID(), userId, status: "starting", createdAt: Date.now() }
+        await store.saveBot(bot)
+        // Start straight away rather than waiting for the next loop.
+        const started = await bots.runOne(bot).catch(() => bot)
+        return send(201, started)
+      }
+      if (bots && route === "GET /bots") return send(200, await store.listBots(userId))
+      const bt = url.pathname.match(/^\/bots\/([\w-]+)(\/stop)?$/)
+      if (bots && bt) {
+        const bot = await store.getBot(bt[1])
+        if (!bot || bot.userId !== userId) return send(404, { error: "not found" })
+        if (!bt[2] && req.method === "GET") return send(200, { ...bot, orders: await store.listBotOrders(bot.id, 100) })
+        if (bt[2] && req.method === "POST") {
+          if (bot.status === "stopped" || bot.status === "stopping") return send(200, bot)
+          // Stopping only cancels and closes, so it needs no signature; revoking the permission does.
+          const next: TradingBot = { ...bot, status: "stopping", stopReason: "Stopped by you" }
+          await store.saveBot(next)
+          return send(200, await bots.runOne(next).catch(() => next))
+        }
+      }
+      if (route === "GET /subscriptions") {
+        // Each copy with its own profit, worked out from the trades it copied (never the user's other trades).
+        const [subs, orders, mids] = await Promise.all([store.listSubscriptions(userId), store.listOrders(userId), marks ? marks().catch(() => ({})) : Promise.resolve({})])
+        return send(200, subs.map((s) => ({ ...s, pnl: copyPnl(orders.filter((o) => o.subscriptionId === s.id), mids as Record<string, number>) })))
+      }
       if (route === "GET /orders") return send(200, await store.listOrders(userId))
 
       const m = url.pathname.match(/^\/subscriptions\/([\w-]+)$/)

@@ -168,6 +168,7 @@ describe("leaders listing", () => {
     const handler = createHandler(store, new CopyEngine(store, { get: async () => { throw new Error() } }, [], svc), svc, "tok")
     let body = ""
     await handler({ method: "GET", url: "/leaders", headers: { authorization: "Bearer tok", "x-user-id": "u1" }, async *[Symbol.asyncIterator]() {} } as any, { writeHead: () => {}, end: (b: string) => { body = b } } as any)
-    expect(JSON.parse(body)).toEqual([{ id: "L", displayName: "Ada", venue: "hyperliquid" }])
+    expect(JSON.parse(body)).toEqual([{ id: "L", displayName: "Ada", venue: "hyperliquid", followers: 0, stats: null }])
+    expect(body).not.toContain("0x")
   })
 })

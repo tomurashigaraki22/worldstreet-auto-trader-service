@@ -1,6 +1,6 @@
 import { MongoClient, type Collection, type Db } from "mongodb"
 import type { Store } from "./store.ts"
-import type { CarryBot, CarryOrder, CopyOrder, Leader, Position, SignerRecord, Subscription } from "./types.ts"
+import type { BotOrder, CarryBot, CarryOrder, CopyOrder, Leader, Position, SignerRecord, Subscription, TradingBot } from "./types.ts"
 
 const strip = <T = any>(d: any): T | undefined => { if (!d) return undefined; const { _id, ...rest } = d as any; return rest as T }
 
@@ -16,6 +16,8 @@ export class MongoStore implements Store {
   private exposure: Collection<any>
   private carry: Collection<any>
   private carryOrders: Collection<any>
+  private bots: Collection<any>
+  private botOrders: Collection<any>
 
   private constructor(db: Db) {
     this.db = db
@@ -29,6 +31,8 @@ export class MongoStore implements Store {
     this.exposure = db.collection("delegation_exposure")
     this.carry = db.collection("carry_bots")
     this.carryOrders = db.collection("carry_orders")
+    this.bots = db.collection("trading_bots")
+    this.botOrders = db.collection("bot_orders")
   }
 
   static async connect(url: string, dbName = "copy_trading") {
@@ -47,6 +51,9 @@ export class MongoStore implements Store {
       this.carry.createIndex({ userId: 1 }),
       this.carry.createIndex({ status: 1 }),
       this.carryOrders.createIndex({ botId: 1, ts: -1 }),
+      this.bots.createIndex({ userId: 1 }),
+      this.bots.createIndex({ status: 1 }),
+      this.botOrders.createIndex({ botId: 1, ts: -1 }),
     ])
   }
 
@@ -99,6 +106,17 @@ export class MongoStore implements Store {
   async workingCarryBots() { return (await this.carry.find({ status: { $ne: "stopped" } }).toArray()).map((d) => strip(d)!) }
   async saveCarryOrder(o: CarryOrder) { await this.carryOrders.insertOne({ ...o, _id: o.id } as any) }
   async listCarryOrders(botId: string) { return (await this.carryOrders.find({ botId }).sort({ ts: -1 }).limit(500).toArray()).map((d) => strip(d)!) }
+
+  async saveBot(b: TradingBot) { await this.bots.replaceOne({ _id: b.id }, { ...b, _id: b.id }, { upsert: true }) }
+  async getBot(id: string) { return strip(await this.bots.findOne({ _id: id })) }
+  async listBots(userId: string) { return (await this.bots.find({ userId }).sort({ createdAt: -1 }).toArray()).map((d) => strip(d)!) }
+  async workingBots() { return (await this.bots.find({ status: { $ne: "stopped" } }).toArray()).map((d) => strip(d)!) }
+  async saveBotOrder(o: BotOrder) { await this.botOrders.insertOne({ ...o, _id: o.id } as any) }
+  async listBotOrders(botId: string, limit = 100) { return (await this.botOrders.find({ botId }).sort({ ts: -1 }).limit(limit).toArray()).map((d) => strip(d)!) }
+  async followerCounts() {
+    const rows = await this.subs.aggregate([{ $match: { status: "active" } }, { $group: { _id: "$leaderId", n: { $sum: 1 } } }]).toArray()
+    return Object.fromEntries(rows.map((r: any) => [r._id, r.n]))
+  }
 
   async close() { await this.db.client.close() }
 }

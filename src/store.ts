@@ -1,4 +1,4 @@
-import type { CarryBot, CarryOrder, CopyOrder, Leader, Position, SignerRecord, Subscription } from "./types.ts"
+import type { BotOrder, CarryBot, CarryOrder, CopyOrder, Leader, Position, SignerRecord, Subscription, TradingBot } from "./types.ts"
 
 export interface Store {
   saveSubscription(s: Subscription): Promise<void>
@@ -30,6 +30,16 @@ export interface Store {
   workingCarryBots(): Promise<CarryBot[]>
   saveCarryOrder(o: CarryOrder): Promise<void>
   listCarryOrders(botId: string): Promise<CarryOrder[]>
+  saveBot(b: TradingBot): Promise<void>
+  getBot(id: string): Promise<TradingBot | undefined>
+  listBots(userId: string): Promise<TradingBot[]>
+  /** Bots the loop still acts on: anything not stopped. */
+  workingBots(): Promise<TradingBot[]>
+  saveBotOrder(o: BotOrder): Promise<void>
+  /** Newest first. */
+  listBotOrders(botId: string, limit?: number): Promise<BotOrder[]>
+  /** Copy subscribers per leader, for the leader board. */
+  followerCounts(): Promise<Record<string, number>>
 }
 
 export class MemoryStore implements Store {
@@ -70,4 +80,13 @@ export class MemoryStore implements Store {
   async saveCarryOrder(o: CarryOrder) { this.carryOrders.push(o) }
   async listCarryOrders(botId: string) { return this.carryOrders.filter((o) => o.botId === botId).sort((a, b) => b.ts - a.ts) }
   async claim(key: string) { if (this.claims.has(key)) return false; this.claims.add(key); return true }
+  private bots = new Map<string, TradingBot>()
+  private botOrders: BotOrder[] = []
+  async saveBot(b: TradingBot) { this.bots.set(b.id, structuredClone(b)) }
+  async getBot(id: string) { const b = this.bots.get(id); return b && structuredClone(b) }
+  async listBots(userId: string) { return [...this.bots.values()].filter((b) => b.userId === userId).map((b) => structuredClone(b)) }
+  async workingBots() { return [...this.bots.values()].filter((b) => b.status !== "stopped").map((b) => structuredClone(b)) }
+  async saveBotOrder(o: BotOrder) { this.botOrders.push(o) }
+  async listBotOrders(botId: string, limit = 100) { return this.botOrders.filter((o) => o.botId === botId).sort((a, b) => b.ts - a.ts).slice(0, limit) }
+  async followerCounts() { const out: Record<string, number> = {}; for (const s of this.subs.values()) if (s.status === "active") out[s.leaderId] = (out[s.leaderId] ?? 0) + 1; return out }
 }

@@ -177,3 +177,84 @@ export interface CarryOrder {
   price: number
   ts: number
 }
+
+/* ——— DCA and grid bots ——— */
+
+/** Buy a fixed USD amount of one spot coin every so often. */
+export interface DcaConfig {
+  type: "dca"
+  /** Spot token as the venue names it (UBTC, HYPE…). */
+  symbol: string
+  amountUsd: number
+  intervalHours: number
+  /** Stop after this many buys; unset = until stopped. */
+  maxRuns?: number
+  /** Skip a buy while the price is above this. */
+  maxPrice?: number
+  maxSlippageBps: number
+}
+
+/**
+ * Long grid: resting buys below the price and sells above, `grids` gaps
+ * between `lower` and `upper`. A filled buy is replaced by a sell one level
+ * up; a filled sell by a buy one level down. Each round trip earns one gap.
+ */
+export interface GridConfig {
+  type: "grid"
+  kind: MarketKind
+  symbol: string
+  lower: number
+  upper: number
+  grids: number
+  investmentUsd: number
+  /** Perps only; 1 for spot. */
+  leverage: number
+  /** Stop (and close) if the price falls below this. */
+  stopBelow?: number
+  /** Close what the grid holds when it stops. */
+  closeOnStop: boolean
+}
+
+export interface GridSlot { level: number; side: Side; size: number; oid: number; placedAt: number }
+
+export interface TradingBot {
+  id: string
+  userId: string
+  signerRef: string
+  status: "starting" | "running" | "stopping" | "stopped"
+  config: DcaConfig | GridConfig
+  createdAt: number
+  stopReason?: string
+  lastRunAt?: number
+  lastNote?: string
+  // DCA progress
+  runs?: number
+  nextRunAt?: number
+  spentUsd?: number
+  boughtQty?: number
+  // Grid state
+  levels?: number[]
+  slots?: GridSlot[]
+  /** Base held by the grid (sum of filled buys minus sells). */
+  heldQty?: number
+  roundTrips?: number
+  gridProfitUsd?: number
+  /** Last fill time already processed (ms). */
+  fillCursor?: number
+}
+
+export interface BotOrder {
+  id: string
+  botId: string
+  userId: string
+  kind: MarketKind
+  symbol: string
+  side: Side
+  action: "buy" | "place" | "fill" | "cancel" | "close" | "skip"
+  status: "filled" | "resting" | "cancelled" | "skipped" | "failed"
+  reason?: string
+  size: number
+  price: number
+  level?: number
+  ts: number
+}
